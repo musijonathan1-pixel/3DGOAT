@@ -1,0 +1,6 @@
+{
+  "name": "3D Pro Kit Customizer",
+  "description": "Advanced 3D kit previewer and customizer. Upload FBX models and customize materials, textures, and patterns in real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
