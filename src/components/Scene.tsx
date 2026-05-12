@@ -2,24 +2,83 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls, FBXLoader } from 'three-stdlib';
 import { CustomizationState, MaterialConfig } from '../types';
+import gsap from 'gsap';
 
 interface SceneProps {
   modelUrl: string | null;
   state: CustomizationState;
   onPartSelected: (partId: string) => void;
+  onPartDoubleClicked: (partId: string) => void;
+  onTextureDropped: (partId: string, fileOrUrl: File | string) => void;
   onModelLoaded: (parts: string[]) => void;
   onError?: (message: string) => void;
 }
 
-export const Scene: React.FC<SceneProps> = ({ modelUrl, state, onPartSelected, onModelLoaded, onError }) => {
+export const Scene: React.FC<SceneProps> = ({ 
+  modelUrl, 
+  state, 
+  onPartSelected, 
+  onPartDoubleClicked,
+  onTextureDropped, 
+  onModelLoaded, 
+  onError 
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const modelRef = useRef<THREE.Group | null>(null);
+  const pivotRef = useRef<THREE.Group | null>(null);
   const stateRef = useRef(state);
   const modelMetaRef = useRef<{ maxDim: number; height: number; targetSize: number }>({ maxDim: 1, height: 1, targetSize: 0.8 });
+
+  // Focus functionality
+  const focusOnPart = (partName: string) => {
+    if (!modelRef.current || !cameraRef.current || !controlsRef.current) return;
+    
+    let targetMesh: THREE.Object3D | null = null;
+    modelRef.current.traverse((child) => {
+      if (child.name === partName && (child as THREE.Mesh).isMesh) {
+        targetMesh = child;
+      }
+    });
+
+    if (targetMesh) {
+      const box = new THREE.Box3().setFromObject(targetMesh);
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z);
+      
+      const distance = Math.max(maxDim * 1.5, 0.5);
+      const currentCamPos = cameraRef.current.position.clone();
+      const direction = new THREE.Vector3().subVectors(currentCamPos, center).normalize();
+      const newPos = new THREE.Vector3().addVectors(center, direction.multiplyScalar(distance));
+
+      // Quick snappy transition
+      gsap.to(cameraRef.current.position, {
+        x: newPos.x,
+        y: newPos.y,
+        z: newPos.z,
+        duration: 0.6,
+        ease: "power3.out",
+        onUpdate: () => {
+          cameraRef.current?.lookAt(center);
+        }
+      });
+
+      gsap.to(controlsRef.current.target, {
+        x: center.x,
+        y: center.y,
+        z: center.z,
+        duration: 0.6,
+        ease: "power3.out",
+        onUpdate: () => {
+          controlsRef.current?.update();
+        }
+      });
+    }
+  };
 
   // Keep stateRef synced
   useEffect(() => {
@@ -29,77 +88,125 @@ export const Scene: React.FC<SceneProps> = ({ modelUrl, state, onPartSelected, o
   useEffect(() => {
     if (!containerRef.current) return;
     
-    // ... Initialize Scene, Camera, Renderer
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(stateRef.current.backgroundColor);
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(
-      45,
-      containerRef.current.clientWidth / containerRef.current.clientHeight,
-      0.1,
-      1000
-    );
-    camera.position.set(0, 0, 5); // Vista frontal directa
+    const rect = containerRef.current.getBoundingClientRect();
+    const width = rect.width;
+    const height = rect.height;
+
+    const camera = new THREE.PerspectiveCamera(45, width / (height || 1), 0.01, 1000);
+    camera.position.set(0, 0.5, 3); 
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setSize(containerRef.current.clientWidth, containerRef.current.clientHeight);
-    renderer.setPixelRatio(window.devicePixelRatio);
+    const renderer = new THREE.WebGLRenderer({ 
+      antialias: true, 
+      alpha: true, 
+      logarithmicDepthBuffer: true,
+      powerPreference: "high-performance"
+    });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     containerRef.current.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    // Lighting - Studio Setup
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.0);
     scene.add(ambientLight);
 
-    const mainLight = new THREE.DirectionalLight(0xffffff, 1);
-    mainLight.position.set(2, 4, 6);
+    const mainLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    mainLight.position.set(2, 5, 5);
+    mainLight.castShadow = true;
     scene.add(mainLight);
 
-    const backLight = new THREE.DirectionalLight(0xffffff, 0.5);
-    backLight.position.set(-2, -4, -6);
+    const backLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    backLight.position.set(-2, 2, -5);
     scene.add(backLight);
+
+    const pivot = new THREE.Group();
+    scene.add(pivot);
+    pivotRef.current = pivot;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.8;
     controls.target.set(0, 0, 0);
     controlsRef.current = controls;
 
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
 
-    const handleClick = (event: MouseEvent) => {
-      if (!containerRef.current || !cameraRef.current || !modelRef.current) return;
+    const getPartAtPosition = (clientX: number, clientY: number) => {
+      if (!containerRef.current || !cameraRef.current || !modelRef.current) return null;
       const rect = containerRef.current.getBoundingClientRect();
-      mouse.x = ((event.clientX - rect.left) / containerRef.current.clientWidth) * 2 - 1;
-      mouse.y = -((event.clientY - rect.top) / containerRef.current.clientHeight) * 2 + 1;
+      mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(mouse, cameraRef.current);
       const intersects = raycaster.intersectObjects(modelRef.current.children, true);
       if (intersects.length > 0) {
         let object = intersects[0].object;
         while (object && !object.name && object.parent) object = object.parent;
-        if (object.name) onPartSelected(object.name);
+        return object.name || null;
+      }
+      return null;
+    };
+
+    const handleClick = (event: MouseEvent) => {
+      const partName = getPartAtPosition(event.clientX, event.clientY);
+      if (partName) onPartSelected(partName);
+    };
+
+    const handleDoubleClick = (event: MouseEvent) => {
+      const partName = getPartAtPosition(event.clientX, event.clientY);
+      if (partName) {
+        onPartDoubleClicked(partName);
+        focusOnPart(partName);
       }
     };
+
+    const handleDragOver = (event: DragEvent) => {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    };
+
+    const handleDrop = (event: DragEvent) => {
+      event.preventDefault();
+      const partName = getPartAtPosition(event.clientX, event.clientY);
+      if (partName && event.dataTransfer) {
+        // Handle URL from library
+        const assetUrl = event.dataTransfer.getData('text/plain');
+        if (assetUrl && assetUrl.startsWith('blob:')) {
+          onTextureDropped(partName, assetUrl);
+          return;
+        }
+
+        // Handle local files
+        if (event.dataTransfer.files.length > 0) {
+          const file = event.dataTransfer.files[0];
+          if (file.type.startsWith('image/')) {
+            onTextureDropped(partName, file);
+          }
+        }
+      }
+    };
+
     containerRef.current.addEventListener('click', handleClick);
+    containerRef.current.addEventListener('dblclick', handleDoubleClick);
+    containerRef.current.addEventListener('dragover', handleDragOver);
+    containerRef.current.addEventListener('drop', handleDrop);
 
     let animationFrameId: number;
-    let clock = new THREE.Clock();
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
-      const elapsedTime = clock.getElapsedTime();
       
-      if (modelRef.current) {
-        // Rotación continua estable
-        modelRef.current.rotation.y += 0.005 * stateRef.current.rotationSpeed;
-        
+      if (pivotRef.current) {
+        pivotRef.current.rotation.y += 0.005 * stateRef.current.rotationSpeed;
         const scale = (modelMetaRef.current.targetSize / modelMetaRef.current.maxDim) * stateRef.current.modelScale;
-        modelRef.current.scale.setScalar(scale);
-        // Asegurar que el modelo esté en el origen absoluto
-        modelRef.current.position.set(0, 0, 0);
+        pivotRef.current.scale.setScalar(scale);
       }
       
       if (controlsRef.current) controlsRef.current.update();
@@ -111,15 +218,27 @@ export const Scene: React.FC<SceneProps> = ({ modelUrl, state, onPartSelected, o
 
     const handleResize = () => {
       if (!containerRef.current || !cameraRef.current || !rendererRef.current) return;
-      cameraRef.current.aspect = containerRef.current.clientWidth / containerRef.current.clientHeight;
+      const rect = containerRef.current.getBoundingClientRect();
+      const width = rect.width;
+      const height = rect.height;
+      if (width === 0 || height === 0) return;
+      
+      cameraRef.current.aspect = width / height;
       cameraRef.current.updateProjectionMatrix();
-      rendererRef.current.setSize(containerRef.current.clientWidth, containerRef.current.clientHeight);
+      rendererRef.current.setSize(width, height);
     };
-    window.addEventListener('resize', handleResize);
+
+    const resizeObserver = new ResizeObserver(() => {
+      handleResize();
+    });
+    resizeObserver.observe(containerRef.current);
 
     return () => {
-      window.removeEventListener('resize', handleResize);
+      resizeObserver.disconnect();
       containerRef.current?.removeEventListener('click', handleClick);
+      containerRef.current?.removeEventListener('dblclick', handleDoubleClick);
+      containerRef.current?.removeEventListener('dragover', handleDragOver);
+      containerRef.current?.removeEventListener('drop', handleDrop);
       cancelAnimationFrame(animationFrameId);
       renderer.dispose();
       controls.dispose();
@@ -141,38 +260,28 @@ export const Scene: React.FC<SceneProps> = ({ modelUrl, state, onPartSelected, o
     loader.load(
       modelUrl,
       (object) => {
-        if (modelRef.current) {
-          sceneRef.current?.remove(modelRef.current);
+        if (modelRef.current && pivotRef.current) {
+          pivotRef.current.remove(modelRef.current);
         }
         
-        // Center and scale model
+        // Center and scale calculations
         const box = new THREE.Box3().setFromObject(object);
         const center = box.getCenter(new THREE.Vector3());
         const size = box.getSize(new THREE.Vector3());
         const maxDim = Math.max(size.x, size.y, size.z);
         
-        // Normalización para visualización central perfecta
-        // targetSize = 2 es un tamaño seguro para evitar cortes
-        const targetSize = 2; 
+        const targetSize = 2.5; 
         modelMetaRef.current = { maxDim: maxDim || 1, height: size.y || 1, targetSize: targetSize };
         
-        const scale = targetSize / (maxDim || 1);
-        object.scale.setScalar(scale);
-        
-        // Centrado exacto: restamos el centro calculado multiplicado por la escala
-        object.position.set(
-          -center.x * scale,
-          -center.y * scale,
-          -center.z * scale
-        );
+        // Offset for perfect centering INSIDE the pivot group
+        object.position.set(-center.x, -center.y, -center.z);
         
         object.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
             child.castShadow = true;
             child.receiveShadow = true;
-            child.visible = true; // Forzar visibilidad de mallas
+            child.visible = true;
             
-            // Ensure unique materials for customization
             const mesh = child as THREE.Mesh;
             if (mesh.material) {
               if (Array.isArray(mesh.material)) {
@@ -182,12 +291,13 @@ export const Scene: React.FC<SceneProps> = ({ modelUrl, state, onPartSelected, o
               }
             }
           } else if (child instanceof THREE.Camera || child instanceof THREE.Light) {
-            // Ocultar cámaras o luces que puedan venir en el FBX
             child.visible = false;
           }
         });
 
-        sceneRef.current?.add(object);
+        if (pivotRef.current) {
+          pivotRef.current.add(object);
+        }
         modelRef.current = object;
 
         // Get unique part names
@@ -206,7 +316,14 @@ export const Scene: React.FC<SceneProps> = ({ modelUrl, state, onPartSelected, o
       },
       (error) => {
         console.error('An error happened', error);
-        if (onError) onError(error instanceof Error ? error.message : 'Unknown error loading FBX');
+        let message = 'Error loading model';
+        if (error instanceof Error) {
+          message = error.message;
+          if (message.includes('version number')) {
+            message = 'Wait... This file does not look like a valid FBX. Check if it is a 3D model.';
+          }
+        }
+        if (onError) onError(message);
       }
     );
   }, [modelUrl]);
@@ -239,6 +356,14 @@ export const Scene: React.FC<SceneProps> = ({ modelUrl, state, onPartSelected, o
                   texture.colorSpace = THREE.SRGBColorSpace;
                   texture.wrapS = THREE.RepeatWrapping;
                   texture.wrapT = THREE.RepeatWrapping;
+                  
+                  // Apply transformations
+                  const scale = part.config.textureScale || 1;
+                  texture.repeat.set(1 / scale, 1 / scale);
+                  texture.offset.set(part.config.textureOffsetX || 0, part.config.textureOffsetY || 0);
+                  texture.rotation = (part.config.textureRotation || 0) * (Math.PI / 180);
+                  texture.center.set(0.5, 0.5);
+
                   if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhongMaterial) {
                     mat.map = texture;
                     mat.needsUpdate = true;

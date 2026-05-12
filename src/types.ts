@@ -4,6 +4,10 @@ export interface MaterialConfig {
   metalness: number;
   textureUrl?: string;
   name: string;
+  textureScale?: number;
+  textureOffsetX?: number;
+  textureOffsetY?: number;
+  textureRotation?: number;
 }
 
 export interface ModelPart {
@@ -19,4 +23,11 @@ export interface CustomizationState {
   oscillationIntensity: number;
   rotationSpeed: number;
   modelScale: number;
+  assets?: Asset[];
+}
+
+export interface Asset {
+  id: string;
+  url: string;
+  name: string;
 }
